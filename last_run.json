@@ -1,12 +1,12 @@
 {
-  "started_at": "2026-11-22T05:27:44+00:00",
-  "duration_s": 512.8,
+  "started_at": "2026-11-29T05:27:34+00:00",
+  "duration_s": 509.5,
   "packages": {
-    "pypi": 291,
-    "npm": 73,
+    "pypi": 294,
+    "npm": 74,
     "crates": 2,
-    "github": 326
+    "github": 330
   },
   "errors": {},
-  "files_changed": 6
+  "files_changed": 4
 }
