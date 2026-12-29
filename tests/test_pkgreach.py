@@ -577,9 +577,7 @@ def test_named_repo_gone_or_private_is_pruned(tmp_path):
     reg = FakeRegistry({"a": 5, "secret": 5, "deleted": 5, "flaky": 5})
     plat = replace(reg.platform(), prune_unlisted=True)
     sel = Selection(packages=("a", "secret", "deleted", "flaky"))
-    run = dict(
-        store=store, platforms={"fake": plat}, http=None, dependents=_no_deps
-    )
+    run = dict(store=store, platforms={"fake": plat}, http=None, dependents=_no_deps)
     collect(Settings(platforms={"fake": sel}), now=_now(), **run)
 
     def fetch(record, *, http, today, since):
@@ -625,6 +623,61 @@ def test_github_fetch_says_gone_or_private_is_not_followed():
             github.fetch({"package": "me/x"}, http=http, today=TODAY)
     with pytest.raises(HttpError):
         github.fetch({"package": "me/x"}, http=down, today=TODAY)
+
+
+def test_dropped_repo_is_pruned_when_the_listing_fails(tmp_path):
+    """A failed listing keeps what it did not see, never a repo that is gone."""
+    from dataclasses import replace
+
+    from pkgreach.platforms import NotFollowed
+
+    store = Files(tmp_path)
+    reg = FakeRegistry({"a": 5, "secret": 5})
+    plat = replace(reg.platform(), prune_unlisted=True)
+    run = dict(store=store, http=None, dependents=_no_deps)
+    sel = Selection(users=("me",), packages=("secret",))
+    collect(
+        Settings(platforms={"fake": sel}), platforms={"fake": plat}, now=_now(), **run
+    )
+
+    def fetch(record, *, http, today, since):
+        raise NotFollowed("private repository")
+
+    later = TODAY + timedelta(days=7)
+    failing = Selection(users=("ghost",), packages=("secret",))  # listing raises
+    collect(
+        Settings(platforms={"fake": failing}),
+        platforms={"fake": replace(plat, fetch=fetch)},
+        now=_now(later),
+        **run,
+    )
+    for t in ("packages", "metrics"):
+        names = {r["package"] for r in read_table(store, TABLES[t])}
+        assert "secret" not in names and "a" in names, t
+    assert "secret" not in {r["package"] for r in summarize(store)["packages"]}
+
+
+def test_summary_keeps_only_the_platforms_of_the_latest_run(tmp_path):
+    """A platform that is not pruned keeps its rows but leaves the summary;
+    a store without runs (older data) shows every platform."""
+    store = Files(tmp_path)
+    kw = dict(store=store, http=None, dependents=_no_deps)
+    platforms = {
+        "pyp": FakeRegistry({"a": 5}).platform("pyp"),
+        "npx": FakeRegistry({"b": 5}).platform("npx"),
+    }
+    both = Settings(
+        platforms={"pyp": Selection(users=("me",)), "npx": Selection(users=("me",))}
+    )
+    collect(both, platforms=platforms, now=_now(), **kw)
+    only_pyp = Settings(platforms={"pyp": Selection(users=("me",))})
+    collect(only_pyp, platforms=platforms, now=_now(TODAY + timedelta(days=7)), **kw)
+    assert {r["platform"] for r in summarize(store)["packages"]} == {"pyp"}
+    assert "npx" in {r["platform"] for r in read_table(store, TABLES["packages"])}
+
+    for path in [k for k in store if k.startswith("runs")]:
+        del store[path]
+    assert {r["platform"] for r in summarize(store)["packages"]} == {"pyp", "npx"}
 
 
 def test_platform_removed_from_settings_leaves_the_report(tmp_path):

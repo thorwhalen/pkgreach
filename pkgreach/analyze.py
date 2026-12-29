@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from datetime import date, timedelta
 from statistics import median, quantiles
 from typing import Any
@@ -125,14 +125,16 @@ def _floor(values: list[int], q: float) -> int:
 
 
 def _current(
-    packages: Mapping[tuple[str, str], Mapping], runs: list[Mapping] = ()
+    packages: Mapping[tuple[str, str], Mapping], runs: Iterable[Mapping] = ()
 ) -> set[tuple[str, str]]:
     """The packages the latest run of their platform still followed.
 
     A package dropped from the selection, deleted, or (for a repo) made private
     leaves the report, though its past rows stay in the history. So do all the
-    packages of a platform the latest run (in ``runs``) no longer collected.
+    packages of a platform the latest run (in ``runs``) no longer collected:
+    one data folder holds the history of one configuration.
     """
+    runs = list(runs)
     last_run: dict[str, str] = {}
     for (platform, _), r in packages.items():
         last_run[platform] = max(last_run.get(platform, ""), r.get("last_seen", ""))
