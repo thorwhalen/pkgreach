@@ -17,6 +17,9 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from datetime import date
 
+from pkgreach.http import HttpError
+from pkgreach.platforms.errors import NotFollowed
+
 API = "https://api.github.com"
 HOST = "api.github.com"
 PAGE_SIZE = 100
@@ -77,8 +80,13 @@ def list_packages(user: str, *, http) -> Iterator[dict]:
 def fetch(record: dict, *, http, today: date, since: date | None = None) -> dict:
     """Stars, forks and open issues of one public repo."""
     if "_metrics" not in record:  # named in `packages`, not listed
-        r = http(f"{API}/repos/{record['package']}", headers=_HEADERS)
+        try:
+            r = http(f"{API}/repos/{record['package']}", headers=_HEADERS)
+        except HttpError as e:
+            if e.status == 404:  # deleted, or private to this token
+                raise NotFollowed(f"repository not found: {e}") from e
+            raise
         if r.get("private", False):
-            raise ValueError("private repository: not followed (public report)")
+            raise NotFollowed("private repository: not followed (public report)")
         record = _record(r)
     return {"metrics": dict(record["_metrics"]), "info": dict(record["_info"])}

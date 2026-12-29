@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from datetime import date, timedelta
 from statistics import median, quantiles
 from typing import Any
@@ -124,16 +124,28 @@ def _floor(values: list[int], q: float) -> int:
     return int(quantiles(values, n=100, method="inclusive")[idx])
 
 
-def _current(packages: Mapping[tuple[str, str], Mapping]) -> set[tuple[str, str]]:
+def _current(
+    packages: Mapping[tuple[str, str], Mapping], runs: Iterable[Mapping] = ()
+) -> set[tuple[str, str]]:
     """The packages the latest run of their platform still followed.
 
     A package dropped from the selection, deleted, or (for a repo) made private
-    leaves the report, though its past rows stay in the history.
+    leaves the report, though its past rows stay in the history. So do all the
+    packages of a platform the latest run (in ``runs``) no longer collected:
+    one data folder holds the history of one configuration.
     """
+    runs = list(runs)
     last_run: dict[str, str] = {}
     for (platform, _), r in packages.items():
         last_run[platform] = max(last_run.get(platform, ""), r.get("last_seen", ""))
-    return {k for k, r in packages.items() if r.get("last_seen", "") == last_run[k[0]]}
+    latest = max((str(r["started_at"]) for r in runs), default=None)
+    followed = {r["platform"] for r in runs if str(r["started_at"]) == latest}
+    return {
+        k
+        for k, r in packages.items()
+        if r.get("last_seen", "") == last_run[k[0]]
+        and (latest is None or k[0] in followed)
+    }
 
 
 def _ends(packages, daily) -> dict[str, date]:
@@ -219,7 +231,8 @@ def summarize(
     as_of = today or max(ends.values(), default=date.today())
     metrics = _metrics(store, as_of)
     rows = []
-    for key in sorted(_current(packages)):
+    runs = list(read_table(store, TABLES["runs"]))
+    for key in sorted(_current(packages, runs)):
         platform, package = key
         end = today or ends.get(platform, as_of)
         days = daily.get(key, {})

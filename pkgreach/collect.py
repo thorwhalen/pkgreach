@@ -20,7 +20,7 @@ from typing import Any
 
 from pkgreach.config import DFLT_DATA_DIR, Selection, Settings
 from pkgreach.http import Http, make_http
-from pkgreach.platforms import PLATFORMS, Platform
+from pkgreach.platforms import PLATFORMS, NotFollowed, Platform
 from pkgreach.platforms.ecosystems import dependents as ecosystems_dependents
 from pkgreach.tables import (
     DATA_LICENSE,
@@ -120,10 +120,21 @@ def _last_dates(store: MutableMapping, platform: str) -> dict[str, str]:
     return last
 
 
-def _prune(store: MutableMapping, platform: str, *, keep: set[str]) -> int:
+def _prune(
+    store: MutableMapping,
+    platform: str,
+    *,
+    keep: set[str] | None = None,
+    drop: set[str] = frozenset(),
+) -> int:
     """Remove a platform's packages that are no longer followed from the
     ``packages`` and ``metrics`` tables (a repo made private must disappear
-    from a public history). Returns the number of files changed."""
+    from a public history): those not in ``keep`` (``None``: keep all) and
+    those in ``drop``. Returns the number of files changed."""
+
+    def followed(package: str) -> bool:
+        return (keep is None or package in keep) and package not in drop
+
     changed = 0
     for name in ("packages", "metrics"):
         spec = TABLES[name]
@@ -131,7 +142,7 @@ def _prune(store: MutableMapping, platform: str, *, keep: set[str]) -> int:
             text = store[path]
             rows = parse_csv(spec, text)
             kept = [
-                r for r in rows if r["platform"] != platform or r["package"] in keep
+                r for r in rows if r["platform"] != platform or followed(r["package"])
             ]
             if len(kept) != len(rows):
                 store[path] = dump_csv(spec, kept)
@@ -229,10 +240,16 @@ def collect(
                 return item[0], None, e
 
         n_ok = n_err = 0
+        dropped: set[str] = set()
         listing_ok = not any(k.startswith(f"{pname}:@") for k in report.errors)
         with ThreadPoolExecutor(max_workers=max(1, settings.max_workers)) as pool:
             for name, got, err in pool.map(safely, chosen.items()):
                 old = old_packages.get((pname, name), {})
+                if isinstance(err, NotFollowed):  # gone or private: dropped
+                    on_error(f"{pname}:{name}", err)
+                    n_err += 1
+                    dropped.add(name)
+                    continue
                 if err is not None:
                     on_error(f"{pname}:{name}", err)
                     n_err += 1
@@ -277,7 +294,10 @@ def collect(
                 )
         report.packages[pname] = n_ok
         if platform.prune_unlisted and listing_ok:
-            report.files_changed += _prune(store, pname, keep=set(chosen))
+            report.files_changed += _prune(store, pname, keep=set(chosen) - dropped)
+        elif platform.prune_unlisted and dropped:
+            # a failed listing keeps what it did not see, never what is gone
+            report.files_changed += _prune(store, pname, drop=dropped)
         rows["runs"].append(
             {
                 "started_at": report.started_at,
@@ -286,6 +306,11 @@ def collect(
                 "errors": n_err,
             }
         )
+
+    for pname in sorted({p for p, _ in old_packages} - set(settings.platforms)):
+        if pname in platforms and platforms[pname].prune_unlisted:
+            # no longer configured: none of its repos is followed any more
+            report.files_changed += _prune(store, pname, keep=set())
 
     report.duration_s = round(time.monotonic() - t0, 1)
     for r in rows["runs"]:

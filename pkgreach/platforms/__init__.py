@@ -22,6 +22,9 @@ them under ``_info`` and ``_metrics``, so that ``fetch`` needs no further call
 - ``metrics``: ``{name: int}`` current values (stars, versions, total downloads);
 - ``info``: metadata for the ``packages`` table (``url``, ``repository``,
   ``description``, ``latest_version``, ``created``).
+
+``fetch`` raises :class:`NotFollowed` for a package that is gone or no longer
+public; any other error keeps the package, with what was known of it.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pkgreach.platforms import crates, github, npm, pypi
+from pkgreach.platforms.errors import NotFollowed
 
 
 @dataclass(frozen=True)
