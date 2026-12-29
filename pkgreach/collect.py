@@ -20,7 +20,7 @@ from typing import Any
 
 from pkgreach.config import DFLT_DATA_DIR, Selection, Settings
 from pkgreach.http import Http, make_http
-from pkgreach.platforms import PLATFORMS, Platform
+from pkgreach.platforms import PLATFORMS, NotFollowed, Platform
 from pkgreach.platforms.ecosystems import dependents as ecosystems_dependents
 from pkgreach.tables import (
     DATA_LICENSE,
@@ -229,10 +229,16 @@ def collect(
                 return item[0], None, e
 
         n_ok = n_err = 0
+        dropped: set[str] = set()
         listing_ok = not any(k.startswith(f"{pname}:@") for k in report.errors)
         with ThreadPoolExecutor(max_workers=max(1, settings.max_workers)) as pool:
             for name, got, err in pool.map(safely, chosen.items()):
                 old = old_packages.get((pname, name), {})
+                if isinstance(err, NotFollowed):  # gone or private: dropped
+                    on_error(f"{pname}:{name}", err)
+                    n_err += 1
+                    dropped.add(name)
+                    continue
                 if err is not None:
                     on_error(f"{pname}:{name}", err)
                     n_err += 1
@@ -277,7 +283,7 @@ def collect(
                 )
         report.packages[pname] = n_ok
         if platform.prune_unlisted and listing_ok:
-            report.files_changed += _prune(store, pname, keep=set(chosen))
+            report.files_changed += _prune(store, pname, keep=set(chosen) - dropped)
         rows["runs"].append(
             {
                 "started_at": report.started_at,
@@ -286,6 +292,11 @@ def collect(
                 "errors": n_err,
             }
         )
+
+    for pname in sorted({p for p, _ in old_packages} - set(settings.platforms)):
+        if pname in platforms and platforms[pname].prune_unlisted:
+            # no longer configured: none of its repos is followed any more
+            report.files_changed += _prune(store, pname, keep=set())
 
     report.duration_s = round(time.monotonic() - t0, 1)
     for r in rows["runs"]:

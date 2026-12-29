@@ -563,3 +563,87 @@ def test_render_seam_gets_only_the_options_it_names(tmp_path):
     out = Files(tmp_path / "site")
     build_site(store, out, render=lambda summary: f"<p>{len(summary['packages'])}</p>")
     assert out["index.html"] == "<p>1</p>"
+
+
+def test_named_repo_gone_or_private_is_pruned(tmp_path):
+    """A repo named in ``packages`` that is now private or gone leaves the
+    current tables and the summary at the next run; an outage does not."""
+    from dataclasses import replace
+
+    from pkgreach.http import HttpError
+    from pkgreach.platforms import NotFollowed
+
+    store = Files(tmp_path)
+    reg = FakeRegistry({"a": 5, "secret": 5, "deleted": 5, "flaky": 5})
+    plat = replace(reg.platform(), prune_unlisted=True)
+    sel = Selection(packages=("a", "secret", "deleted", "flaky"))
+    run = dict(
+        store=store, platforms={"fake": plat}, http=None, dependents=_no_deps
+    )
+    collect(Settings(platforms={"fake": sel}), now=_now(), **run)
+
+    def fetch(record, *, http, today, since):
+        name = record["package"]
+        if name == "secret":
+            raise NotFollowed("private repository")
+        if name == "deleted":
+            raise NotFollowed("not found")
+        if name == "flaky":
+            raise HttpError(503, "unavailable", url="x")
+        return reg.fetch(record, http=http, today=today, since=since)
+
+    later = TODAY + timedelta(days=7)
+    report = collect(
+        Settings(platforms={"fake": sel}),
+        now=_now(later),
+        **{**run, "platforms": {"fake": replace(plat, fetch=fetch)}},
+    )
+    for t in ("packages", "metrics"):
+        names = {r["package"] for r in read_table(store, TABLES[t])}
+        assert "secret" not in names and "deleted" not in names, t
+        assert {"a", "flaky"} <= names, t
+    current = {r["package"] for r in summarize(store)["packages"]}
+    assert current == {"a", "flaky"}
+    assert {"fake:secret", "fake:deleted", "fake:flaky"} <= set(report.errors)
+
+
+def test_github_fetch_says_gone_or_private_is_not_followed():
+    from pkgreach.http import HttpError
+    from pkgreach.platforms import NotFollowed, github
+
+    def private(url, **k):
+        return {"full_name": "me/x", "private": True}
+
+    def gone(url, **k):
+        raise HttpError(404, "Not Found", url=url)
+
+    def down(url, **k):
+        raise HttpError(502, "Bad Gateway", url=url)
+
+    for http in (private, gone):
+        with pytest.raises(NotFollowed):
+            github.fetch({"package": "me/x"}, http=http, today=TODAY)
+    with pytest.raises(HttpError):
+        github.fetch({"package": "me/x"}, http=down, today=TODAY)
+
+
+def test_platform_removed_from_settings_leaves_the_report(tmp_path):
+    """Its packages leave the summary; a pruning platform's leave the tables."""
+    from dataclasses import replace
+
+    store = Files(tmp_path)
+    kw = dict(store=store, http=None, dependents=_no_deps)
+    pypi_like = FakeRegistry({"a": 5}).platform("pyp")
+    gh_like = replace(FakeRegistry({"me/r": 5}).platform("gh"), prune_unlisted=True)
+    platforms = {"pyp": pypi_like, "gh": gh_like}
+    both = Settings(
+        platforms={"pyp": Selection(users=("me",)), "gh": Selection(users=("me",))}
+    )
+    collect(both, platforms=platforms, now=_now(), **kw)
+    assert {r["platform"] for r in summarize(store)["packages"]} == {"pyp", "gh"}
+
+    only_pyp = Settings(platforms={"pyp": Selection(users=("me",))})
+    collect(only_pyp, platforms=platforms, now=_now(TODAY + timedelta(days=7)), **kw)
+    assert {r["platform"] for r in summarize(store)["packages"]} == {"pyp"}
+    for t in ("packages", "metrics"):
+        assert "gh" not in {r["platform"] for r in read_table(store, TABLES[t])}, t
